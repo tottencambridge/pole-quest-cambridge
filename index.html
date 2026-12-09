@@ -124,7 +124,8 @@
     .btn small { font-size: 11px; font-weight: 600; opacity: 0.85; }
     .btn-metal { background: var(--green); color: #052e16; }
     .btn-wood { background: var(--card); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); }
-    .btn-undo { grid-column: 1 / -1; background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .btn-undo { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .btn-next { background: var(--cyan); color: #082f49; }
 
     /* Modal Drawer for Quests & Dex */
     .modal-backdrop {
@@ -167,8 +168,13 @@
       z-index: 3000; background: #16a34a; color: #fff; font-weight: 800; font-size: 14px;
       padding: 9px 16px; border-radius: 999px; opacity: 0; pointer-events: none;
       transition: all 0.25s ease; box-shadow: 0 8px 20px rgba(0,0,0,0.4); white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 10px;
     }
-    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+    .toast-undo {
+      background: rgba(0,0,0,0.28); color: #fff; border: 1px solid rgba(255,255,255,0.45);
+      border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 800; cursor: pointer;
+    }
 
     .leaflet-control-attribution { font-size: 10px !important; background: rgba(15,23,42,0.7) !important; color: #94a3b8 !important; }
     .leaflet-control-attribution a { color: #cbd5e1 !important; }
@@ -299,13 +305,26 @@
       return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
-    function showToast(msg, color = "#16a34a") {
+    function showToast(msg, color = "#16a34a", undoIdx = null) {
       const t = document.getElementById("toast");
-      t.textContent = msg;
+      t.innerHTML = "";
+      const span = document.createElement("span");
+      span.textContent = msg;
+      t.appendChild(span);
+      if (undoIdx !== null) {
+        const btn = document.createElement("button");
+        btn.className = "toast-undo";
+        btn.textContent = "Undo";
+        btn.onclick = () => {
+          t.classList.remove("show");
+          window.undoPole(undoIdx);
+        };
+        t.appendChild(btn);
+      }
       t.style.background = color;
       t.classList.add("show");
       clearTimeout(t._timer);
-      t._timer = setTimeout(() => t.classList.remove("show"), 2000);
+      t._timer = setTimeout(() => t.classList.remove("show"), undoIdx !== null ? 4000 : 2000);
     }
 
     // Map init
@@ -321,7 +340,7 @@
       attribution: "&copy; OpenStreetMap contributors | Cambridge GIS"
     }).addTo(map);
 
-    const renderer = L.canvas({ padding: 0.5 });
+    const renderer = L.canvas({ padding: 0.5, tolerance: 14 });
     const markers = new Array(POLES.length);
     const layerGroup = L.layerGroup().addTo(map);
 
@@ -380,6 +399,29 @@
       }
     }
 
+    function findNextUnlogged(refLat, refLon) {
+      let bestD = Infinity, bestI = null;
+      for (let i = 0; i < POLES.length; i++) {
+        if (state.logs[i]) continue;
+        const p = POLES[i];
+        if (activeFilter === "deco" && p[6] !== 1) continue;
+        const d = distFt(refLat, refLon, p[1], p[2]);
+        if (d < bestD) { bestD = d; bestI = i; }
+      }
+      return bestI;
+    }
+
+    function updateSelectedSub() {
+      if (selectedIdx === null) return;
+      const p = POLES[selectedIdx];
+      let sub = p[4] || "Cambridge, MA";
+      if (userPos) {
+        const d = Math.round(distFt(userPos.lat, userPos.lon, p[1], p[2]));
+        sub += ` • ${d < 1000 ? d + " ft away" : (d / 5280).toFixed(2) + " mi away"}`;
+      }
+      document.getElementById("sheetSub").textContent = sub;
+    }
+
     function selectPole(idx) {
       const prev = selectedIdx;
       selectedIdx = idx;
@@ -391,12 +433,7 @@
       const isDeco = p[6] === 1;
 
       document.getElementById("sheetTitle").textContent = `Pole #${p[3]}`;
-      let sub = p[4] || "Cambridge, MA";
-      if (userPos) {
-        const d = Math.round(distFt(userPos.lat, userPos.lon, p[1], p[2]));
-        sub += ` • ${d < 1000 ? d + " ft away" : (d / 5280).toFixed(2) + " mi away"}`;
-      }
-      document.getElementById("sheetSub").textContent = sub;
+      updateSelectedSub();
 
       const tags = [];
       tags.push(`<span class="tag ${isDeco ? "deco" : "std"}">${isDeco ? "★ " : ""}${p[5]}</span>`);
@@ -407,7 +444,13 @@
       const xpMetal = isDeco ? 25 : 10;
       const actions = document.getElementById("sheetActions");
       if (log) {
-        actions.innerHTML = `<button class="btn btn-undo" onclick="undoPole(${idx})">Undo Log</button>`;
+        const refLat = userPos ? userPos.lat : p[1];
+        const refLon = userPos ? userPos.lon : p[2];
+        const nextIdx = findNextUnlogged(refLat, refLon);
+        actions.innerHTML = `
+          <button class="btn btn-undo" onclick="undoPole(${idx})">Undo Log</button>
+          ${nextIdx !== null ? `<button class="btn btn-next" onclick="jumpToPole(${nextIdx})">Next Pole →</button>` : ""}
+        `;
       } else {
         actions.innerHTML = `
           <button class="btn btn-metal" onclick="logPole(${idx}, 'metal')">
@@ -423,17 +466,34 @@
       document.getElementById("poleSheet").classList.add("open");
     }
 
+    window.jumpToPole = function(idx) {
+      const p = POLES[idx];
+      if (!p) return;
+      map.panTo([p[1], p[2]]);
+      selectPole(idx);
+    };
+
     window.logPole = function(idx, status) {
       const p = POLES[idx];
       state.logs[idx] = { status, ts: Date.now() };
       saveState();
       if (navigator.vibrate) navigator.vibrate(25);
       const xp = status === "wood" ? 15 : (p[6] === 1 ? 25 : 10);
-      showToast(status === "wood" ? `🪵 Wood pole busted! +${xp} XP` : `✨ Metal pole claimed! +${xp} XP`, status === "wood" ? "#dc2626" : "#16a34a");
+      showToast(status === "wood" ? `🪵 Wood pole busted! +${xp} XP` : `✨ Metal pole claimed! +${xp} XP`, status === "wood" ? "#dc2626" : "#16a34a", idx);
       refreshMarker(idx);
-      selectPole(idx);
       updateHUD();
       updateRadar();
+
+      const refLat = userPos ? userPos.lat : p[1];
+      const refLon = userPos ? userPos.lon : p[2];
+      const nextIdx = findNextUnlogged(refLat, refLon);
+      if (nextIdx !== null) {
+        const np = POLES[nextIdx];
+        map.panTo([np[1], np[2]]);
+        selectPole(nextIdx);
+      } else {
+        selectPole(idx);
+      }
     };
 
     window.undoPole = function(idx) {
@@ -529,10 +589,11 @@
     function toggleGPS() {
       const btn = document.getElementById("gpsBtn");
       if (gpsWatchId !== null) {
-        navigator.geolocation.clearWatch(gpsWatchId);
-        gpsWatchId = null;
-        btn.classList.remove("active");
-        showToast("GPS paused", "#475569");
+        if (userPos) {
+          map.setView([userPos.lat, userPos.lon], Math.max(map.getZoom(), 17));
+          updateRadar();
+          showToast("Recentered on you", "#0284c7");
+        }
         return;
       }
       if (!navigator.geolocation) {
@@ -546,21 +607,25 @@
           const first = !userPos;
           userPos = { lat, lon };
           if (!userMarker) {
-            userAccuracy = L.circle([lat, lon], { radius: accuracy, color: "#38bdf8", fillColor: "#38bdf8", fillOpacity: 0.12, weight: 1 }).addTo(map);
-            userMarker = L.circleMarker([lat, lon], { radius: 7, fillColor: "#2563eb", color: "#fff", weight: 2.5, fillOpacity: 1 }).addTo(map);
+            userAccuracy = L.circle([lat, lon], { radius: accuracy, color: "#38bdf8", fillColor: "#38bdf8", fillOpacity: 0.12, weight: 1, interactive: false }).addTo(map);
+            userMarker = L.circleMarker([lat, lon], { radius: 7, fillColor: "#2563eb", color: "#fff", weight: 2.5, fillOpacity: 1, interactive: false }).addTo(map);
           } else {
             userMarker.setLatLng([lat, lon]);
             userAccuracy.setLatLng([lat, lon]).setRadius(accuracy);
           }
           if (first) map.setView([lat, lon], 17);
           updateRadar();
+          updateSelectedSub();
         },
         err => {
-          btn.classList.remove("active");
-          gpsWatchId = null;
-          showToast("GPS needs HTTPS or location permission", "#dc2626");
+          if (err.code === 1) {
+            navigator.geolocation.clearWatch(gpsWatchId);
+            btn.classList.remove("active");
+            gpsWatchId = null;
+            showToast("Location permission denied", "#dc2626");
+          }
         },
-        { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
       );
     }
 
