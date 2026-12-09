@@ -316,9 +316,9 @@
       preferCanvas: true
     });
 
-    L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
-      attribution: "&copy; OpenStreetMap &copy; CARTO | Cambridge GIS"
+      attribution: "&copy; OpenStreetMap contributors | Cambridge GIS"
     }).addTo(map);
 
     const renderer = L.canvas({ padding: 0.5 });
